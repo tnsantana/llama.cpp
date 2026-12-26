@@ -1,0 +1,69 @@
+name: Build Dory 2.0 (Windows CUDA 12.4 sm_61/sm_86)
+
+on:
+  push:
+    branches:
+      - dory2-win-cuda124
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win-cuda124:
+    name: windows-cuda-12.4 (sm_61 + sm_86, x64)
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install CUDA Toolkit 12.4
+        uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '12.4'
+          cuda_arch: 'x64'
+
+      - name: Install Ninja
+        run: choco install ninja -y
+
+      - name: Configure and Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" ^
+            -DGGML_NATIVE=OFF ^
+            -DGGML_CUDA=ON ^
+            -DCMAKE_CUDA_ARCHITECTURES="61-real;86-real" ^
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 ^
+            -DLLAMA_BUILD_BORINGSSL=ON ^
+            -DLLAMA_BUILD_SERVER=ON ^
+            -DLLAMA_BUILD_TESTS=OFF ^
+            -DLLAMA_BUILD_EXAMPLES=OFF ^
+            -DLLAMA_BUILD_APP=OFF
+          set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
+          cmake --build build --config Release -j %NINJA_JOBS% --target llama-server llama-cli llama-bench llama-quantize
+
+      - name: Bundle CUDA 12.4 runtime DLLs and package zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = "build\bin\Release"
+          foreach ($src in @("$env:CUDA_PATH\bin", "$env:CUDA_PATH\lib", "$env:CUDA_PATH\bin\x64")) {
+            if (Test-Path $src) {
+              foreach ($pattern in @("cudart64_*.dll","cublas64_*.dll","cublasLt64_*.dll")) {
+                Get-ChildItem -Path $src -Filter $pattern -File -ErrorAction SilentlyContinue |
+                  Copy-Item -Destination $outDir -Force
+              }
+            }
+          }
+          Get-ChildItem $outDir | Format-Table Name, Length -AutoSize
+          7z a -snl llama-dory2-win-cuda-12.4-sm61-sm86-x64.zip ".\$outDir\*"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: llama-dory2-win-cuda-12.4-sm61-sm86-x64
+          path: llama-dory2-win-cuda-12.4-sm61-sm86-x64.zip
+          archive: false
+          retention-days: 14
